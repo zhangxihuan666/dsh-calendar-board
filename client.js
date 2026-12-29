@@ -494,6 +494,62 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------ full view
 
+    function YearView({ year, plan, onOpenMonth }) {
+      const months = Array.from({ length: 12 }, (_, index) => {
+        const key = `${year}-${String(index + 1).padStart(2, '0')}`
+        const tasks = plan.tasks.filter((task) => task.date.startsWith(key))
+        const goals = plan.goals.filter((goal) => goal.date !== null && goal.date.startsWith(key))
+        const tasksDone = tasks.filter((task) => task.status === 'done').length
+        const goalsDone = goals.filter((goal) => goal.status === 'done').length
+        const projects = Array.from(new Set(tasks.map((task) => task.project))).slice(0, 4)
+        return { key, index, tasks, goals, tasksDone, goalsDone, projects }
+      })
+      return h(
+        'div',
+        { className: 'calb-year', role: 'list' },
+        months.map((month) => {
+          const taskPct = month.tasks.length ? Math.round((month.tasksDone / month.tasks.length) * 100) : 0
+          const goalPct = month.goals.length ? Math.round((month.goalsDone / month.goals.length) * 100) : 0
+          return h(
+            'button',
+            {
+              key: month.key,
+              type: 'button',
+              role: 'listitem',
+              className: 'calb-year-month',
+              onClick: () => onOpenMonth(month.key),
+              title: `打开 ${month.index + 1} 月`,
+            },
+            h(
+              'div',
+              { className: 'calb-year-month-head' },
+              h('strong', null, `${month.index + 1} 月`),
+              h('span', { className: 'calb-year-pct' }, `${goalPct || taskPct}%`),
+            ),
+            h(
+              'div',
+              { className: 'calb-year-meta' },
+              h('span', null, `任务 ${month.tasksDone}/${month.tasks.length}`),
+              h('span', null, `目标 ${month.goalsDone}/${month.goals.length}`),
+            ),
+            h(
+              'div',
+              { className: 'calb-year-bar' },
+              h('i', { style: { width: `${Math.max(taskPct, goalPct)}%` } }),
+            ),
+            h(
+              'div',
+              { className: 'calb-year-dots' },
+              month.projects.map((projectId) => {
+                const project = PROJECT_MAP[projectId] ?? PROJECT_MAP.other
+                return h('span', { key: projectId, className: 'calb-project-dot', style: { background: project.color } })
+              }),
+            ),
+          )
+        }),
+      )
+    }
+
     function FullCalendar(props) {
       const {
         plan, view, cursor, selected, onView, onCursor, onSelect, onClose,
@@ -503,13 +559,22 @@ window.__ModuleLoader__.load({
       const byDate = useMemo(() => groupByDate(plan.tasks), [plan.tasks])
       const markersByDate = useMemo(() => groupMarkers(plan.markers), [plan.markers])
       const monthTasks = useMemo(
-        () => plan.tasks.filter((task) => task.date.slice(0, 7) === cursor.slice(0, 7)),
-        [plan.tasks, cursor],
+        () => plan.tasks.filter((task) => view === 'year'
+          ? task.date.startsWith(cursor.slice(0, 4))
+          : task.date.slice(0, 7) === cursor.slice(0, 7)),
+        [plan.tasks, cursor, view],
       )
       const selectedTasks = byDate.get(selected) ?? []
       const selectedMarkers = markersByDate.get(selected) ?? []
 
       const step = (direction) => {
+        if (view === 'year') {
+          const year = Number(cursor.slice(0, 4)) + direction
+          const next = `${year}-01-01`
+          onCursor(next)
+          onSelect(next)
+          return
+        }
         if (view === 'month') {
           const next = shiftMonth(cursor, direction)
           onCursor(next)
@@ -550,8 +615,8 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'calb-modal-title' },
-              h('div', { className: 'calb-modal-eyebrow' }, '项目日历 · 月 / 周 / 日'),
-              h('h2', null, view === 'month' ? formatMonth(cursor) : view === 'week' ? formatRange(startOfWeek(cursor), addDays(startOfWeek(cursor), 6)) : formatDay(selected)),
+              h('div', { className: 'calb-modal-eyebrow' }, '项目日历 · 年 / 月 / 周 / 日'),
+              h('h2', null, view === 'year' ? `${cursor.slice(0, 4)} 年` : view === 'month' ? formatMonth(cursor) : view === 'week' ? formatRange(startOfWeek(cursor), addDays(startOfWeek(cursor), 6)) : formatDay(selected)),
             ),
             h(
               'div',
@@ -563,7 +628,7 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'calb-tabs', role: 'tablist' },
-                [['month', '月'], ['week', '周'], ['day', '日']].map(([key, label]) =>
+                [['year', '年'], ['month', '月'], ['week', '周'], ['day', '日']].map(([key, label]) =>
                   h(
                     'button',
                     {
@@ -587,7 +652,17 @@ window.__ModuleLoader__.load({
             h(
               'main',
               { className: 'calb-main' },
-              view === 'month'
+              view === 'year'
+                ? h(YearView, {
+                    year: cursor.slice(0, 4),
+                    plan,
+                    onOpenMonth: (key) => {
+                      onCursor(`${key}-01`)
+                      onSelect(`${key}-01`)
+                      onView('month')
+                    },
+                  })
+                : view === 'month'
                 ? h(MonthView, {
                     cells: monthGrid(cursor),
                     byDate,
@@ -635,6 +710,7 @@ window.__ModuleLoader__.load({
               onToggleGoal,
               onAddGoal,
               hostOutdated,
+              yearMode: view === 'year',
             }),
           ),
         ),
@@ -858,7 +934,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function Aside({ plan, monthTasks, cursor, selected, selectedTasks, selectedMarkers, onOpenTask, onToggleGoal, onAddGoal, hostOutdated }) {
+    function Aside({ plan, monthTasks, cursor, selected, selectedTasks, selectedMarkers, onOpenTask, onToggleGoal, onAddGoal, hostOutdated, yearMode = false }) {
       const [history, setHistory] = useState([])
       useEffect(() => {
         let live = true
@@ -874,8 +950,10 @@ window.__ModuleLoader__.load({
         }
       }, [plan.rev])
       const monthGoals = useMemo(
-        () => plan.goals.filter((goal) => goal.date !== null && goal.date.slice(0, 7) === cursor.slice(0, 7)),
-        [plan.goals, cursor],
+        () => plan.goals.filter((goal) => goal.date !== null && (yearMode
+          ? goal.date.startsWith(cursor.slice(0, 4))
+          : goal.date.slice(0, 7) === cursor.slice(0, 7))),
+        [plan.goals, cursor, yearMode],
       )
       const monthDone = monthTasks.filter((task) => task.status === 'done').length
       const goalsDone = monthGoals.filter((goal) => goal.status === 'done').length
@@ -894,7 +972,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'calb-panel-head' },
-            h('h3', null, '本月产出'),
+            h('h3', null, yearMode ? `${cursor.slice(0, 4)} 年达成` : '本月产出'),
             h('span', { className: 'calb-panel-count' }, `${goalsDone}/${monthGoals.length}`),
           ),
           h(
@@ -905,7 +983,7 @@ window.__ModuleLoader__.load({
               style: { width: `${monthGoals.length === 0 ? 0 : Math.round((goalsDone / monthGoals.length) * 100)}%` },
             }),
           ),
-          h('div', { className: 'calb-aside-sub' }, `任务进度 ${monthDone}/${monthTasks.length}`),
+          h('div', { className: 'calb-aside-sub' }, `${yearMode ? '年度' : '本月'}任务进度 ${monthDone}/${monthTasks.length}`),
           goalGroups.length === 0
             ? h('div', { className: 'calb-muted' }, '本月还没有目标。')
             : goalGroups.map(([projectId, goals]) => {
@@ -949,6 +1027,32 @@ window.__ModuleLoader__.load({
               }),
           h('button', { type: 'button', className: 'calb-link calb-aside-add', onClick: () => onAddGoal() }, '+ 新增月度目标'),
         ),
+        (() => {
+          const doneTasks = monthTasks.filter((task) => task.status === 'done').slice(0, 6)
+          const doneGoals = monthGoals.filter((goal) => goal.status === 'done').slice(0, 4)
+          if (doneTasks.length === 0 && doneGoals.length === 0) return null
+          return h(
+            'section',
+            { className: 'calb-panel calb-done-panel' },
+            h(
+              'div',
+              { className: 'calb-panel-head' },
+              h('h3', null, yearMode ? '年度已完成' : '本月已完成'),
+              h('span', { className: 'calb-panel-count' }, `${monthDone + goalsDone} 项`),
+            ),
+            doneGoals.map((goal) => h('div', { key: goal.id, className: 'calb-done-item' }, h('span', { className: 'calb-done-check' }, '✓'), h('span', null, goal.title))),
+            doneTasks.map((task) => {
+              const project = PROJECT_MAP[task.project] ?? PROJECT_MAP.other
+              return h(
+                'div',
+                { key: task.id, className: 'calb-done-item' },
+                h('span', { className: 'calb-done-check' }, '✓'),
+                h('span', { className: 'calb-done-project', style: { color: project.color } }, project.label),
+                h('span', null, task.title),
+              )
+            }),
+          )
+        })(),
         history.length > 0
           ? h(
               'section',
@@ -1727,6 +1831,20 @@ window.__ModuleLoader__.load({
       .calb-time{font-size:10px;color:var(--dsw-alias-label-tertiary,#8a8f98);margin-left:auto;flex:none}
       .calb-day-card-outcome{font-size:10px;color:var(--dsw-alias-label-secondary,#5c6370);margin-top:3px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
       .calb-day-card-meta{font-size:9px;color:var(--dsw-alias-label-tertiary,#8a8f98);margin-top:4px}
+      .calb-year{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:2px 2px 10px}
+      .calb-year-month{display:flex;flex-direction:column;align-items:stretch;gap:7px;border:1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.08));border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff);padding:12px;text-align:left;font:inherit;color:inherit;cursor:pointer;min-width:0}
+      .calb-year-month:hover{border-color:var(--dsw-alias-brand-primary,#4f7cff);box-shadow:0 4px 14px rgba(15,23,42,.08)}
+      .calb-year-month-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+      .calb-year-month-head strong{font-size:14px}
+      .calb-year-pct{font-size:11px;color:var(--dsw-alias-label-tertiary,#8a8f98)}
+      .calb-year-meta{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:var(--dsw-alias-label-secondary,#5c6370)}
+      .calb-year-bar{height:5px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,rgba(31,35,41,.07));overflow:hidden}
+      .calb-year-bar i{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-brand-primary,#4f7cff)}
+      .calb-year-dots{display:flex;gap:4px;min-height:6px}
+      .calb-done-panel{border-top:1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.08));padding-top:12px}
+      .calb-done-item{display:flex;align-items:flex-start;gap:6px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary,#5c6370);padding:3px 0}
+      .calb-done-check{color:#2e9b63;font-weight:700;flex:none}
+      .calb-done-project{flex:none;font-size:9px;font-weight:600;padding-top:1px}
       .calb-btn-ghost{height:24px;padding:0 7px;font-size:10px;flex:none}
       .calb-check{accent-color:var(--dsw-alias-brand-primary,#4f7cff);width:15px;height:15px;margin-top:2px;flex:none;cursor:pointer}
       .calb-empty{border:1px dashed var(--dsw-alias-border-l2,rgba(31,35,41,.16));border-radius:10px;padding:26px;text-align:center;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px}

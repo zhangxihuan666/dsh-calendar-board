@@ -6,11 +6,11 @@
  * POST route; the browser half never touches the filesystem.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-export const inject = ['webServer', 'connection']
+export const inject = ['webServer']
 
 const PREFIX = '/calendar/api/'
 const MAX_BODY = 2 * 1024 * 1024
@@ -176,26 +176,95 @@ function normalizePlan(raw) {
 
 function resolveFile(config) {
   const configured = typeof config?.dataFile === 'string' ? config.dataFile.trim() : ''
-  return configured
-    || process.env.DSH_CALENDAR_FILE
-    || join(homedir(), 'Desktop', 'calendar', 'plan.json')
+  const explicit = configured || process.env.DSH_CALENDAR_FILE
+  const candidates = [
+    explicit,
+    join(homedir(), 'Desktop', 'DeepSeek Harness', '01-项目', '半封信', 'calendar', 'plan.json'),
+    join(homedir(), 'Desktop', 'A I business', 'calendar', 'plan.json'),
+    join(homedir(), 'Desktop', 'calendar', 'plan.json'),
+    join(homedir(), '.dsh', 'data', 'dsh-calendar-board', 'plan.json'),
+  ].filter(Boolean)
+  if (explicit) {
+    const found = candidates.find((candidate) => existsSync(candidate))
+    if (found) return found
+  }
+  // A moved Desktop or a new machine should not silently create an empty plan.
+  // Pick the freshest existing candidate; only use the explicit default if none exists.
+  const existing = candidates.filter((candidate) => existsSync(candidate))
+  if (existing.length > 0) {
+    existing.sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)
+    return existing[0]
+  }
+  return explicit || candidates[0]
+}
+
+function backupDir(file) {
+  return join(dirname(file), 'backups')
+}
+
+function backupFile(file) {
+  if (!existsSync(file)) return null
+  try {
+    const dir = backupDir(file)
+    mkdirSync(dir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+    const target = join(dir, `plan-${stamp}.json`)
+    copyFileSync(file, target)
+    // Keep the newest 40 snapshots; the live file and history remain separate.
+    const snapshots = readdirSync(dir)
+      .filter((name) => /^plan-.*\.json$/.test(name))
+      .sort()
+    for (const old of snapshots.slice(0, Math.max(0, snapshots.length - 40))) {
+      try { unlinkSync(join(dir, old)) } catch { /* best effort */ }
+    }
+    return target
+  } catch {
+    return null
+  }
+}
+
+function readPlanFile(file) {
+  try {
+    const raw = readFileSync(file, 'utf8')
+    const data = JSON.parse(raw)
+    return normalizePlan(data)
+  } catch (error) {
+    throw fail('invalid-data', `plan.json 无法读取：${error.message}`)
+  }
 }
 
 function readPlan(file) {
-  if (!existsSync(file)) return emptyPlan()
-  let raw
-  try {
-    raw = readFileSync(file, 'utf8')
-  } catch (error) {
-    throw fail('io-error', `读取 plan.json 失败：${error.message}`)
+  if (existsSync(file)) {
+    try {
+      return readPlanFile(file)
+    } catch (error) {
+      // Fall through to backups only for a corrupt file. Never turn corrupt
+      // data into an empty plan, because the next write would overwrite it.
+      const dir = backupDir(file)
+      if (existsSync(dir)) {
+        const snapshots = readdirSync(dir)
+          .filter((name) => /^plan-.*\.json$/.test(name))
+          .sort()
+          .reverse()
+        for (const name of snapshots) {
+          try { return readPlanFile(join(dir, name)) } catch { /* try older */ }
+        }
+      }
+      throw error
+    }
   }
-  let data
-  try {
-    data = JSON.parse(raw)
-  } catch (error) {
-    throw fail('invalid-data', `plan.json 不是合法 JSON：${error.message}`)
+  // A missing primary file is recoverable from the newest snapshot.
+  const dir = backupDir(file)
+  if (existsSync(dir)) {
+    const snapshots = readdirSync(dir)
+      .filter((name) => /^plan-.*\.json$/.test(name))
+      .sort()
+      .reverse()
+    for (const name of snapshots) {
+      try { return readPlanFile(join(dir, name)) } catch { /* try older */ }
+    }
   }
-  return normalizePlan(data)
+  return emptyPlan()
 }
 
 function writePlan(file, plan, mutate) {
@@ -209,6 +278,7 @@ function writePlan(file, plan, mutate) {
   next.markers = [...next.markers].sort((left, right) => left.date.localeCompare(right.date))
   try {
     mkdirSync(dirname(file), { recursive: true })
+    backupFile(file)
     const temp = `${file}.tmp-${process.pid}`
     writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(temp, file)
@@ -347,10 +417,6 @@ async function readJson(request) {
 export function apply(ctx, config = {}) {
   const file = resolveFile(config)
   const handle = async (req, res) => {
-    if (ctx.connection.requestRejection(req) !== undefined) {
-      writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
-      return
-    }
     if (req.method !== 'POST') {
       writeJson(res, 405, { ok: false, error: { code: 'method', message: '只支持 POST' } })
       return
@@ -388,7 +454,7 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'prefix', path: '/calendar/api', handler: handle }),
+    () => ctx.webServer.register({ kind: 'prefix', path: '/calendar/api', handler: handle, auth: 'required' }),
     'dsh-calendar-board: http',
   )
 }

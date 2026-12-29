@@ -36,7 +36,7 @@ DeepSeek Harness 里的项目日历：注册为左侧栏「日历」主面板，
 若你的 DSH 环境提供 `dsh` CLI（本机 DSH 桌面版没有暴露该命令，未实测）：
 
 ```bash
-dsh plugin add https://github.com/zhangxihuan666/dsh-calendar-board/releases/download/v0.1.3/dsh-calendar-board-0.1.3.tgz
+dsh plugin add https://github.com/zhangxihuan666/dsh-calendar-board/releases/download/v0.2.4/dsh-calendar-board-0.2.4.tgz
 ```
 
 ### 方式 B：作为 DSH bundle 安装
